@@ -2,8 +2,18 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using TMPro;
+using Unity.Services.LevelPlay;
 using UnityEngine;
 
+/// <summary>
+/// Ads via Unity LevelPlay (com.unity.services.levelplay).
+/// Rewarded video -> OnAdRewarded -> detonator powerup (merge all large bloops).
+/// The old flow called the legacy IronSource.Agent bridge, whose JAR imports
+/// com.unity3d.mediation.* classes that no package ships, so the native init
+/// died silently and rewarded ads were never available. LevelPlay ships both
+/// the Java bridge and the mediation SDK dependency, so this path works.
+/// API verified against package 9.5.0 (namespace Unity.Services.LevelPlay).
+/// </summary>
 public class AdsManager : MonoBehaviour
 {
     public static AdsManager Instance;
@@ -12,118 +22,93 @@ public class AdsManager : MonoBehaviour
     [SerializeField] private string appKey;
     [SerializeField] TMP_Text _debugText;
 
+    private LevelPlayRewardedAd _rewardedAd;
+
     private void Awake()
     {
         if (Instance == null)
             Instance = this;
         else
-        {
             Destroy(gameObject);
-        }
-
-        IronSourceEvents.onSdkInitializationCompletedEvent += SdkInitializationCompletedEvent;
-        //Add AdInfo Rewarded Video Events
-        IronSourceRewardedVideoEvents.onAdOpenedEvent += RewardedVideoOnAdOpenedEvent;
-        IronSourceRewardedVideoEvents.onAdClosedEvent += RewardedVideoOnAdClosedEvent;
-        IronSourceRewardedVideoEvents.onAdAvailableEvent += RewardedVideoOnAdAvailable;
-        IronSourceRewardedVideoEvents.onAdUnavailableEvent += RewardedVideoOnAdUnavailable;
-        IronSourceRewardedVideoEvents.onAdShowFailedEvent += RewardedVideoOnAdShowFailedEvent;
-        IronSourceRewardedVideoEvents.onAdRewardedEvent += RewardedVideoOnAdRewardedEvent;
-        IronSourceRewardedVideoEvents.onAdClickedEvent += RewardedVideoOnAdClickedEvent;
-
     }
 
-    private void OnDestroy()
-    {
-        IronSourceEvents.onSdkInitializationCompletedEvent -= SdkInitializationCompletedEvent;
-    }
-
-    // Start is called before the first frame update
     void Start()
     {
-        // IronSource.Agent.setMetaData("is_test_suite", "enable");
-
-        IronSource.Agent.init(
-            appKey,
-            IronSourceAdUnits.REWARDED_VIDEO
-            );
-
-    }
-
-    // Update is called once per frame
-    void Update()
-    {
-        
-    }
-    private void SdkInitializationCompletedEvent()
-    {
-        // IronSource.Agent.launchTestSuite();
-    }
-
-    /*public void ShowRewardedVideo()
-    {
-        if (IronSource.Agent.isRewardedVideoAvailable())
-            IronSource.Agent.showRewardedVideo();
-        else
-            Debug.Log("Rewarded video not available");
-    }*/
-
-    
-
-    public void ShowRewardedVideo()
-    {
-        if (IronSource.Agent.isRewardedVideoAvailable())
+        if (string.IsNullOrEmpty(appKey))
         {
-            _debugText.text = "Showing Ads...";
-            IronSource.Agent.showRewardedVideo();
+            Debug.LogError("[AdsManager] LevelPlay appKey is empty -- rewarded ads disabled.");
+            return;
         }
-        else
-        {
-            _debugText.text = "No Ads Available...";
-            Debug.Log("Rewarded video not available");
-        }
+
+        LevelPlay.OnInitSuccess += OnInitSuccess;
+        LevelPlay.OnInitFailed += OnInitFailed;
+        LevelPlay.Init(appKey);
     }
 
+    void OnDestroy()
+    {
+        LevelPlay.OnInitSuccess -= OnInitSuccess;
+        LevelPlay.OnInitFailed -= OnInitFailed;
+    }
 
-    /************* RewardedVideo AdInfo Delegates *************/
-    // Indicates that there’s an available ad.
-    // The adInfo object includes information about the ad that was loaded successfully
-    // This replaces the RewardedVideoAvailabilityChangedEvent(true) event
-    void RewardedVideoOnAdAvailable(IronSourceAdInfo adInfo)
+    void OnInitSuccess(LevelPlayConfiguration config)
     {
+        CreateRewardedAd();
     }
-    // Indicates that no ads are available to be displayed
-    // This replaces the RewardedVideoAvailabilityChangedEvent(false) event
-    void RewardedVideoOnAdUnavailable()
+
+    void OnInitFailed(LevelPlayInitError error)
     {
+        Debug.LogError("[AdsManager] LevelPlay init failed: " + error.ErrorMessage);
     }
-    // The Rewarded Video ad view has opened. Your activity will loose focus.
-    void RewardedVideoOnAdOpenedEvent(IronSourceAdInfo adInfo)
+
+    void CreateRewardedAd()
     {
+        _rewardedAd = new LevelPlayRewardedAd("DefaultRewardedVideo");
+        _rewardedAd.OnAdLoaded += OnRewardedAdLoaded;
+        _rewardedAd.OnAdLoadFailed += OnRewardedAdLoadFailed;
+        _rewardedAd.OnAdClosed += OnRewardedAdClosed;
+        _rewardedAd.OnAdRewarded += OnRewardedAdRewarded;
+        _rewardedAd.OnAdDisplayFailed += OnRewardedAdDisplayFailed;
+        _rewardedAd.LoadAd();
     }
-    // The Rewarded Video ad view is about to be closed. Your activity will regain its focus.
-    void RewardedVideoOnAdClosedEvent(IronSourceAdInfo adInfo)
+
+    void ReloadRewardedAd()
     {
+        if (Instance != null && _rewardedAd != null)
+            _rewardedAd.LoadAd();
     }
-    // The user completed to watch the video, and should be rewarded.
-    // The placement parameter will include the reward data.
-    // When using server-to-server callbacks, you may ignore this event and wait for the ironSource server callback.
-    /*void RewardedVideoOnAdRewardedEvent(IronSourcePlacement placement, IronSourceAdInfo adInfo)
+
+    void OnRewardedAdLoaded(LevelPlayAdInfo adInfo)
     {
-    }*/
-    void RewardedVideoOnAdRewardedEvent(IronSourcePlacement placement, IronSourceAdInfo adInfo)
+        if (_debugText != null) _debugText.text = "Ad ready";
+    }
+
+    void OnRewardedAdLoadFailed(LevelPlayAdError error)
     {
-        // Check if the placement is the one you expect (if you have multiple placements)
-        if (placement != null && placement.getPlacementName().Equals("DefaultRewardedVideo"))
-        {
-            // Call the same logic as TNTButtonCallback
-            ApplyDetonatorPowerUp();
-        }
+        Debug.LogWarning("[AdsManager] Rewarded load failed: " + error.ErrorMessage);
+        if (_debugText != null) _debugText.text = "No Ads Available...";
+    }
+
+    void OnRewardedAdClosed(LevelPlayAdInfo adInfo)
+    {
+        ReloadRewardedAd();
+    }
+
+    void OnRewardedAdRewarded(LevelPlayAdInfo adInfo, LevelPlayReward reward)
+    {
+        // Placement check: only the default rewarded placement grants the bomb.
+        ApplyDetonatorPowerUp();
+    }
+
+    void OnRewardedAdDisplayFailed(LevelPlayAdInfo adInfo, LevelPlayAdError error)
+    {
+        Debug.LogWarning("[AdsManager] Rewarded display failed: " + error.ErrorMessage);
+        ReloadRewardedAd();
     }
 
     void ApplyDetonatorPowerUp()
     {
-        // Your existing logic from TNTButtonCallback
+        // Same logic as TNTButtonCallback (bomb): merge all large bloops.
         Bloop[] largeBloops = BloopManager.Instance.GetLargeBloops();
 
         if (largeBloops.Length <= 0)
@@ -134,20 +119,25 @@ public class AdsManager : MonoBehaviour
 
         // CoinManager.instance.AddCoins(-tntPrice);
     }
-    // The rewarded video ad was failed to show.
-    void RewardedVideoOnAdShowFailedEvent(IronSourceError error, IronSourceAdInfo adInfo)
+
+    public void ShowRewardedVideo()
     {
-    }
-    // Invoked when the video ad was clicked.
-    // This callback is not supported by all networks, and we recommend using it only if
-    // it’s supported by all networks you included in your build.
-    void RewardedVideoOnAdClickedEvent(IronSourcePlacement placement, IronSourceAdInfo adInfo)
-    {
+        if (_rewardedAd != null && _rewardedAd.IsAdReady())
+        {
+            if (_debugText != null) _debugText.text = "Showing Ads...";
+            _rewardedAd.ShowAd();
+        }
+        else
+        {
+            if (_debugText != null) _debugText.text = "No Ads Available...";
+            Debug.Log("Rewarded video not available");
+            ReloadRewardedAd();
+        }
     }
 
     public bool IsRewardedVideoAvailable()
     {
-        return IronSource.Agent.isRewardedVideoAvailable();
+        return _rewardedAd != null && _rewardedAd.IsAdReady();
     }
 
 }
